@@ -12,10 +12,21 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Inject Overworld Multiplayer Hook into MelonDS Core
+      - name: Inject Overworld Hook & Register Swift File
         run: |
+          gem install xcodeproj --no-document
           cp OverworldHook.hpp Cores/MelonDSDeltaCore/MelonDSDeltaCore/Bridge/
           cp MultiplayerSync.swift Cores/MelonDSDeltaCore/MelonDSDeltaCore/
+
+          ruby -e '
+            require "xcodeproj"
+            proj = Xcodeproj::Project.open("Cores/MelonDSDeltaCore/MelonDSDeltaCore.xcodeproj")
+            target = proj.targets.find { |t| t.name == "MelonDSDeltaCore" }
+            group = proj.main_group.find_subpath("MelonDSDeltaCore", true)
+            file_ref = group.new_file("MultiplayerSync.swift")
+            target.add_file_references([file_ref])
+            proj.save
+          '
 
           BRIDGE="Cores/MelonDSDeltaCore/MelonDSDeltaCore/Bridge/MelonDSEmulatorBridge.mm"
           if [ -f "$BRIDGE" ]; then
@@ -27,27 +38,23 @@ jobs:
             sed -i '' 's/NDS::Start();/NDS::Start(); [[MultiplayerSync shared] connect];/g' "$BRIDGE"
           fi
 
-      - name: Install CocoaPods Dependencies
+      - name: Resolve Packages & Build Unsigned Delta App
         run: |
-          if [ -f "Podfile" ]; then
-            pod install --repo-update
-          fi
-
-      - name: Build Unsigned Delta App
-        run: |
-          xcodebuild -workspace Delta.xcworkspace \
+          xcodebuild -resolvePackageDependencies -project Delta.xcodeproj -scheme Delta
+          xcodebuild -project Delta.xcodeproj \
             -scheme Delta \
             -configuration Release \
-            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath DerivedData \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
-            CONFIGURATION_BUILD_DIR=build
+            ENABLE_USER_SCRIPT_SANDBOXING=NO
 
       - name: Package IPA
         run: |
           mkdir -p Payload
-          cp -r build/*.app Payload/
+          cp -r DerivedData/Build/Products/Release-iphoneos/Delta.app Payload/
           zip -r BoundlessCoop.ipa Payload
 
       - name: Upload IPA Artifact
