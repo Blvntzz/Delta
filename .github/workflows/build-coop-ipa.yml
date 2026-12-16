@@ -1,0 +1,57 @@
+name: Build Boundless Coop IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout Delta & Submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Inject Overworld Multiplayer Hook into MelonDS Core
+        run: |
+          cp OverworldHook.hpp Cores/MelonDSDeltaCore/MelonDSDeltaCore/Bridge/
+          cp MultiplayerSync.swift Cores/MelonDSDeltaCore/MelonDSDeltaCore/
+
+          BRIDGE="Cores/MelonDSDeltaCore/MelonDSDeltaCore/Bridge/MelonDSEmulatorBridge.mm"
+          if [ -f "$BRIDGE" ]; then
+            sed -i '' '1i\
+          #include "OverworldHook.hpp"\
+          #import <MelonDSDeltaCore/MelonDSDeltaCore-Swift.h>
+          ' "$BRIDGE"
+            sed -i '' 's/NDS::RunFrame();/NDS::RunFrame(); if (NDS::MainRAM) { TrainerState local = ReadLocalTrainer(NDS::MainRAM); [[MultiplayerSync shared] sendStateWithMapId:local.mapId x:local.x y:local.y dir:local.direction]; TrainerState remote = { [MultiplayerSync shared].remoteMapId, [MultiplayerSync shared].remoteX, [MultiplayerSync shared].remoteY, [MultiplayerSync shared].remoteDir }; WriteRemoteTrainer(NDS::MainRAM, local, remote); }/g' "$BRIDGE"
+            sed -i '' 's/NDS::Start();/NDS::Start(); [[MultiplayerSync shared] connect];/g' "$BRIDGE"
+          fi
+
+      - name: Install CocoaPods Dependencies
+        run: |
+          if [ -f "Podfile" ]; then
+            pod install --repo-update
+          fi
+
+      - name: Build Unsigned Delta App
+        run: |
+          xcodebuild -workspace Delta.xcworkspace \
+            -scheme Delta \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CONFIGURATION_BUILD_DIR=build
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -r build/*.app Payload/
+          zip -r BoundlessCoop.ipa Payload
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BoundlessCoop-IPA
+          path: BoundlessCoop.ipa
